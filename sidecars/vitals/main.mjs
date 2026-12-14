@@ -12,13 +12,12 @@ const STATIC_FILES = {
   '/app.js': ['app.js', 'application/javascript; charset=utf-8'],
 };
 
-const timingsFilePath = join(
-  process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR || tmpdir(),
-  'vitals-step-timings.json',
-);
+const dataDir = process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR || tmpdir();
+const timingsFilePath = join(dataDir, 'vitals-step-timings.json');
+const historyCachePath = join(dataDir, 'vitals-history-cache.json');
 
 const app = new SidecarApp();
-const tracker = new VitalsTracker({ timingsFilePath });
+const tracker = new VitalsTracker({ timingsFilePath, historyCachePath });
 
 const watchedConvs = new Map(); // convId -> lastSeenMs
 const boundConvId =

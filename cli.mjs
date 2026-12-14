@@ -15,6 +15,7 @@ function parseArgs(argv) {
     conv: '',
     limit: undefined,
     json: false,
+    history: false,
     serve: false,
     port: 0,
   };
@@ -27,6 +28,8 @@ function parseArgs(argv) {
       opts.limit = val === 'auto' ? 'auto' : Number(val);
     } else if (arg === '--json') {
       opts.json = true;
+    } else if (arg === '--history') {
+      opts.history = true;
     } else if (arg === '--serve') {
       opts.serve = true;
       const next = argv[i + 1];
@@ -40,6 +43,7 @@ function parseArgs(argv) {
 
 function fmtNum(n) {
   if (n === null || n === undefined) return '-';
+  if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(2)}B`;
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
   if (n >= 1000) return `${(n / 1000).toFixed(1).replace(/\.0$/, '')}k`;
   return String(n);
@@ -132,12 +136,29 @@ function startStandaloneServer(tracker, port) {
   });
 }
 
+function printDailyRows(title, daily, limit) {
+  if (!Array.isArray(daily) || daily.length === 0) return;
+  const rows = [...daily].reverse();
+  const shown = limit > 0 ? rows.slice(0, limit) : rows;
+  console.log(`\n${title}:`);
+  for (const d of shown) {
+    const think = d.thinkingTokens > 0 ? ` (思考 ${fmtNum(d.thinkingTokens)})` : '';
+    const model = d.topModelShort ? ` | 主力 ${d.topModelShort}` : '';
+    console.log(
+      `  - ${d.date}: 总计 ${fmtNum(d.totalTokens)} tok | 缓存 ${fmtNum(d.cacheReadTokens)} · 输入 ${fmtNum(d.inputTokens + d.cacheCreationTokens)} · 输出 ${fmtNum(d.outputTokens)}${think} | ${d.conversations} 会话 · ${d.plannerSteps} 步${model}`,
+    );
+  }
+}
+
 const opts = parseArgs(process.argv.slice(2));
-const timingsFilePath = join(
-  process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR || tmpdir(),
-  'vitals-step-timings.json',
+const defaultCliDataDir = join(
+  tmpdir(),
+  `antigravity-vitals-${typeof process.getuid === 'function' ? process.getuid() : 'default'}`,
 );
-const tracker = new VitalsTracker({ timingsFilePath });
+const dataDir = process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR || defaultCliDataDir;
+const timingsFilePath = join(dataDir, 'vitals-step-timings.json');
+const historyCachePath = join(dataDir, 'vitals-history-cache.json');
+const tracker = new VitalsTracker({ timingsFilePath, historyCachePath });
 
 if (opts.serve) {
   startStandaloneServer(tracker, opts.port);
@@ -169,7 +190,24 @@ if (opts.serve) {
     console.log(`缓存命中:  最近步 ${c.cacheHitRate}% | 整段会话 ${c.totals.sessionCacheHitRate}%`);
     console.log(`过去 5 小时: ${fmtNum(snapshot.rolling5h.totalTokens)} tokens (${snapshot.rolling5h.conversations} 个会话, 最早一笔于 ${fmtDurationMs(snapshot.rolling5h.resetInMs)} 后滑出)`);
     console.log(`今日累计:  ${fmtNum(snapshot.today.totalTokens)} tokens (${snapshot.today.conversations} 个会话)`);
+    const wk = snapshot.thisWeek;
+    console.log(`本周累计:  ${fmtNum(wk.totalTokens)} tokens (${wk.conversations} 个会话, 周一 ${wk.weekStartDate} 起)`);
+    const lw = snapshot.lastWeek;
+    if (lw) {
+      console.log(`上周累计:  ${fmtNum(lw.totalTokens)} tokens (${lw.conversations} 个会话, ${lw.weekStartDate} ~ ${lw.weekEndDate})`);
+    }
+    const hi = snapshot.history;
+    const span = hi.firstDate && hi.lastDate ? `, ${hi.firstDate} ~ ${hi.lastDate}, ${hi.activeDays} 天` : '';
+    console.log(`历史累计:  ${fmtNum(hi.totalTokens)} tokens (${hi.conversations} 个会话${span})`);
     printModelRows('分模型统计 (当前会话)', c.byModel);
     printModelRows('分模型统计 (今日累计)', snapshot.today.byModel);
+    printModelRows('分模型统计 (本周累计)', wk.byModel);
+    if (opts.history) {
+      if (lw) printModelRows('分模型统计 (上周累计)', lw.byModel);
+      printModelRows('分模型统计 (历史累计)', hi.byModel);
+      printDailyRows('历史按天明细 (全部)', hi.daily, 0);
+    } else {
+      printDailyRows('按天明细 (最近 7 个活跃日)', hi.daily, 7);
+    }
   }
 }

@@ -270,11 +270,13 @@ html, body {
 .seg-group {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
   padding: 2px;
   border-radius: var(--pl-radius-sm);
   border: 1px solid var(--pl-border);
   background: var(--pl-subtle);
   gap: 2px;
+  max-width: 100%;
 }
 
 .seg-btn {
@@ -832,11 +834,73 @@ html, body {
   color: var(--pl-fg-muted);
 }
 
-/* 5h & Today Global Cards */
+/* Global Summary Cards (5h / Today / Week / Last Week / All Time) */
 .kv-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
   gap: 8px;
+}
+
+.kv-grid-4 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.kv-box-wide {
+  grid-column: 1 / -1;
+}
+
+@media (max-width: 520px) {
+  .kv-grid-4 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Daily History Trend & Ledger */
+.history-meta-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+
+.history-svg {
+  width: 100%;
+  min-width: 340px;
+  height: 168px;
+  display: block;
+}
+
+.history-table-wrap {
+  max-height: 286px;
+  overflow-y: auto;
+  border: 1px solid var(--pl-border);
+  border-radius: var(--pl-radius-sm);
+}
+
+.history-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+}
+
+.history-table tbody tr.row-today {
+  background: var(--pl-accent-bg);
+}
+
+.history-table tbody tr.row-today:hover {
+  background: var(--pl-hover);
+}
+
+.today-pill {
+  margin-left: 5px;
+  padding: 0 5px;
+  font-size: 10.5px;
+}
+
+.total-cell {
+  font-weight: 700;
+  color: var(--pl-fg);
 }
 
 .kv-box {

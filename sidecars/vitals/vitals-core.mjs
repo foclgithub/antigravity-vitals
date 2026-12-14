@@ -1,7 +1,16 @@
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 
 let DatabaseSync = null;
 try {
@@ -17,6 +26,7 @@ export const COMPACTION_DROP_THRESHOLD = 5000;
 const FIVE_HOURS_MS = 5 * 3600 * 1000;
 const GENERATING_TIMEOUT_MS = 180_000;
 const TOOL_TIMEOUT_MS = 300_000;
+const HISTORY_CACHE_SCHEMA_VERSION = 2;
 
 /**
  * Parse JSONL lines from transcript.jsonl, ignoring blank or truncated trailing lines.
@@ -105,7 +115,7 @@ export function classifyModel({ modelDisplayName = '', modelId = '', modelEnum =
   const hay = `${display} ${id} ${enumName}`.toLowerCase();
 
   let family = 'other';
-  if (hay.includes('carbon') || hay.includes('pro-orchestrator')) {
+  if (hay.includes('carbon') || hay.includes('neon') || hay.includes('pro-orchestrator')) {
     family = 'carbon';
   } else if (hay.includes('hydrogen') || hay.includes('flash')) {
     family = 'hydrogen';
@@ -121,6 +131,16 @@ export function classifyModel({ modelDisplayName = '', modelId = '', modelEnum =
     shortLabel = 'Hydrogen · Orch';
   } else if (low === 'orchestrator (argon)') {
     shortLabel = 'Argon · Orch';
+  } else if (low === 'orchestrator (neon)') {
+    shortLabel = 'Neon · Orch';
+  } else if (low.includes('neon') && low.includes('xhigh')) {
+    shortLabel = 'Neon XHigh';
+  } else if (low.includes('neon') && low.includes('high')) {
+    shortLabel = 'Neon High';
+  } else if (low.includes('neon') && low.includes('medium')) {
+    shortLabel = 'Neon Med';
+  } else if (low.includes('neon') && low.includes('low')) {
+    shortLabel = 'Neon Low';
   } else if (low.includes('carbon') && low.includes('high')) {
     shortLabel = 'Carbon High';
   } else if (low.includes('carbon') && low.includes('medium')) {
@@ -484,7 +504,8 @@ export class GenMetadataCache {
     return `${dbSig}|${walSig}`;
   }
 
-  readConversation(dbPath) {
+  readConversation(dbPath, options = {}) {
+    const keepInCache = options.keepInCache !== false;
     const empty = {
       signature: '',
       byStep: new Map(),
@@ -542,7 +563,11 @@ export class GenMetadataCache {
         latestModel,
         detectedContextLimit,
       };
-      this.cache.set(dbPath, nextEntry);
+      if (keepInCache) {
+        this.cache.set(dbPath, nextEntry);
+      } else if (cached) {
+        this.cache.delete(dbPath);
+      }
       return nextEntry;
     } catch {
       return cached || empty;
@@ -621,6 +646,31 @@ function addRecordToModelMap(map, rec) {
     entry._sumTtft += rec.ttftSec;
     entry._ttftCount += 1;
   }
+}
+
+function mergeModelAccumulator(map, acc) {
+  if (!acc || typeof acc !== 'object') return;
+  const key = acc.modelKey || 'Unknown';
+  let entry = map.get(key);
+  if (!entry) {
+    entry = createModelEntry(acc);
+    map.set(key, entry);
+  }
+  entry.steps += acc.steps || 0;
+  entry.timedSteps += acc.timedSteps || 0;
+  entry.inputTokens += acc.inputTokens || 0;
+  entry.cacheReadTokens += acc.cacheReadTokens || 0;
+  entry.cacheCreationTokens += acc.cacheCreationTokens || 0;
+  entry.outputTokens += acc.outputTokens || 0;
+  entry.thinkingTokens += acc.thinkingTokens || 0;
+  entry.responseTokens += acc.responseTokens || 0;
+  entry.totalTokens += acc.totalTokens || 0;
+  entry._sumTimedOut += acc._sumTimedOut || 0;
+  entry._sumTimedDur += acc._sumTimedDur || 0;
+  entry._sumStreamOut += acc._sumStreamOut || 0;
+  entry._sumStreamDur += acc._sumStreamDur || 0;
+  entry._sumTtft += acc._sumTtft || 0;
+  entry._ttftCount += acc._ttftCount || 0;
 }
 
 function finalizeModelBreakdown(map, grandTotalTokens, grandSteps) {
@@ -1102,6 +1152,20 @@ export function analyzeConversation(rawText, options = {}) {
   };
 }
 
+function collectWithSiblingCli(appData) {
+  const normalized = resolve(appData);
+  const dirs = [];
+  if (existsSync(join(normalized, 'brain'))) {
+    dirs.push(normalized);
+  }
+  // Also include sibling agy CLI data dir (~/.gemini/antigravity-cli) when present
+  const siblingCli = join(dirname(normalized), 'antigravity-cli');
+  if (siblingCli !== normalized && existsSync(join(siblingCli, 'brain'))) {
+    dirs.push(siblingCli);
+  }
+  return dirs;
+}
+
 /**
  * Locate Antigravity app data directories containing brain/.
  */
@@ -1110,16 +1174,13 @@ export function findAppDataDirs(env = process.env, home = homedir()) {
   if (execDataDir) {
     for (let d = execDataDir; d !== dirname(d); d = dirname(d)) {
       if (basename(d) !== 'sidecar_data') continue;
-      const appData = dirname(d);
-      return existsSync(join(appData, 'brain')) ? [appData] : [];
+      return collectWithSiblingCli(dirname(d));
     }
     return [];
   }
 
   if (env.ANTIGRAVITY_APP_DATA_DIR) {
-    return existsSync(join(env.ANTIGRAVITY_APP_DATA_DIR, 'brain'))
-      ? [env.ANTIGRAVITY_APP_DATA_DIR]
-      : [];
+    return collectWithSiblingCli(env.ANTIGRAVITY_APP_DATA_DIR);
   }
 
   const root = join(home, '.gemini');
@@ -1157,28 +1218,387 @@ export function findTranscriptPath(conversationId, appDataDirs) {
   return '';
 }
 
-function getLocalMidnightMs(nowMs) {
+const DATE_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function isValidCachedDays(days) {
+  if (!days || typeof days !== 'object' || Array.isArray(days)) return false;
+  for (const [dateKey, day] of Object.entries(days)) {
+    if (!DATE_KEY_RE.test(dateKey) || !day || typeof day !== 'object' || Array.isArray(day)) {
+      return false;
+    }
+    if (
+      !Number.isFinite(day.plannerSteps) ||
+      !Number.isFinite(day.inputTokens) ||
+      !Number.isFinite(day.cacheReadTokens) ||
+      !Number.isFinite(day.cacheCreationTokens) ||
+      !Number.isFinite(day.outputTokens) ||
+      !Number.isFinite(day.thinkingTokens) ||
+      !Number.isFinite(day.totalTokens) ||
+      !Array.isArray(day.models)
+    ) {
+      return false;
+    }
+    for (const acc of day.models) {
+      if (!acc || typeof acc !== 'object' || Array.isArray(acc)) return false;
+    }
+  }
+  return true;
+}
+
+function isTransientActivityState(state) {
+  return state === 'generating' || state === 'tool_running';
+}
+
+export function getLocalDateKey(ms) {
+  const d = new Date(ms);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+export function getLocalWeekStartMs(nowMs) {
   const d = new Date(nowMs);
   d.setHours(0, 0, 0, 0);
+  const diffToMonday = (d.getDay() + 6) % 7;
+  d.setDate(d.getDate() - diffToMonday);
   return d.getTime();
 }
 
+export function getLocalLastWeekRange(nowMs) {
+  const mon = new Date(getLocalWeekStartMs(nowMs));
+  const lastMon = new Date(mon.getFullYear(), mon.getMonth(), mon.getDate() - 7);
+  const lastSun = new Date(mon.getFullYear(), mon.getMonth(), mon.getDate() - 1);
+  return {
+    startDate: getLocalDateKey(lastMon.getTime()),
+    endDate: getLocalDateKey(lastSun.getTime()),
+    startMs: lastMon.getTime(),
+  };
+}
+
+function createAggregateBucket(extra = {}) {
+  return {
+    conversations: 0,
+    plannerSteps: 0,
+    inputTokens: 0,
+    cacheReadTokens: 0,
+    cacheCreationTokens: 0,
+    outputTokens: 0,
+    thinkingTokens: 0,
+    totalTokens: 0,
+    byModel: [],
+    ...extra,
+  };
+}
+
+function addDaySummaryToBucket(bucket, modelMap, day) {
+  bucket.plannerSteps += day.plannerSteps;
+  bucket.inputTokens += day.inputTokens;
+  bucket.cacheReadTokens += day.cacheReadTokens;
+  bucket.cacheCreationTokens += day.cacheCreationTokens;
+  bucket.outputTokens += day.outputTokens;
+  bucket.thinkingTokens += day.thinkingTokens;
+  bucket.totalTokens += day.totalTokens;
+  for (const acc of day.models) {
+    mergeModelAccumulator(modelMap, acc);
+  }
+}
+
+function compactRollingRecord(rec) {
+  return {
+    createdMs: rec.createdMs,
+    inputTokens: rec.inputTokens,
+    cacheReadTokens: rec.cacheReadTokens,
+    cacheCreationTokens: rec.cacheCreationTokens,
+    outputTokens: rec.outputTokens,
+    thinkingTokens: rec.thinkingTokens,
+    responseTokens: rec.responseTokens,
+    durationSec: rec.durationSec,
+    durationKnown: rec.durationKnown,
+    streamSec: rec.streamSec,
+    ttftSec: rec.ttftSec,
+    modelKey: rec.modelKey,
+    modelLabel: rec.modelLabel,
+    modelShort: rec.modelShort,
+    modelFamily: rec.modelFamily,
+    modelId: rec.modelId,
+  };
+}
+
+function buildDaySummariesFromRecords(records, maxCreatedMs = Infinity) {
+  const dayBuckets = new Map(); // dateKey -> { ...totals, modelMap }
+  let minStepMs = 0;
+  let maxStepMs = 0;
+
+  for (const rec of records) {
+    if (!rec.createdMs || rec.createdMs > maxCreatedMs) continue;
+    if (minStepMs === 0 || rec.createdMs < minStepMs) minStepMs = rec.createdMs;
+    if (rec.createdMs > maxStepMs) maxStepMs = rec.createdMs;
+
+    const dateKey = getLocalDateKey(rec.createdMs);
+    let bucket = dayBuckets.get(dateKey);
+    if (!bucket) {
+      bucket = {
+        plannerSteps: 0,
+        inputTokens: 0,
+        cacheReadTokens: 0,
+        cacheCreationTokens: 0,
+        outputTokens: 0,
+        thinkingTokens: 0,
+        totalTokens: 0,
+        modelMap: new Map(),
+      };
+      dayBuckets.set(dateKey, bucket);
+    }
+    bucket.plannerSteps += 1;
+    bucket.inputTokens += rec.inputTokens;
+    bucket.cacheReadTokens += rec.cacheReadTokens;
+    bucket.cacheCreationTokens += rec.cacheCreationTokens;
+    bucket.outputTokens += rec.outputTokens;
+    bucket.thinkingTokens += rec.thinkingTokens;
+    bucket.totalTokens +=
+      rec.inputTokens + rec.cacheReadTokens + rec.cacheCreationTokens + rec.outputTokens;
+    addRecordToModelMap(bucket.modelMap, rec);
+  }
+
+  const days = {};
+  for (const [dateKey, bucket] of dayBuckets.entries()) {
+    days[dateKey] = {
+      plannerSteps: bucket.plannerSteps,
+      inputTokens: bucket.inputTokens,
+      cacheReadTokens: bucket.cacheReadTokens,
+      cacheCreationTokens: bucket.cacheCreationTokens,
+      outputTokens: bucket.outputTokens,
+      thinkingTokens: bucket.thinkingTokens,
+      totalTokens: bucket.totalTokens,
+      models: [...bucket.modelMap.values()],
+    };
+  }
+  return { days, minStepMs, maxStepMs };
+}
+
+function pickTopModelFromMap(modelMap) {
+  let best = null;
+  for (const entry of modelMap.values()) {
+    if (
+      !best ||
+      entry.totalTokens > best.totalTokens ||
+      (entry.totalTokens === best.totalTokens && entry.steps > best.steps)
+    ) {
+      best = entry;
+    }
+  }
+  return best;
+}
+
 /**
- * Cached scanner across all local conversations for rolling 5h, today totals, per-model stats, and recent sessions.
+ * Cached scanner across all local conversations for rolling 5h, today, this week, full history,
+ * per-model stats, and recent sessions. Supports optional incremental disk persistence.
  */
 export class AggregateScanner {
   constructor(options = {}) {
     this.fixedAppDataDirs = Array.isArray(options.appDataDirs) ? options.appDataDirs : null;
     this.scanThrottleMs = Number.isFinite(options.scanThrottleMs) ? options.scanThrottleMs : 3000;
+    this.historyCachePath = typeof options.historyCachePath === 'string' ? options.historyCachePath : '';
+    this.cacheFlushThrottleMs = Number.isFinite(options.cacheFlushThrottleMs)
+      ? options.cacheFlushThrottleMs
+      : 10_000;
     this.getStepFinishTimes = typeof options.getStepFinishTimes === 'function' ? options.getStepFinishTimes : null;
     this.genCache = options.genCache instanceof GenMetadataCache ? options.genCache : new GenMetadataCache();
-    this.fileCache = new Map(); // transcriptPath -> { conversationId, mtimeMs, size, dbSig, analysis }
+    this.fileCache = new Map(); // transcriptPath -> compact cached conversation summary + per-day stats
     this.lastDirScanMs = 0;
     this.discoveredEntries = []; // [{ conversationId, transcriptPath, dbPath }]
+    this.dataRevision = 0;
+    this.longTermMemo = null;
+    this.historyCacheDirty = false;
+    this.lastCacheFlushMs = 0;
+    this.#loadHistoryCache();
   }
 
   #getAppDataDirs() {
     return this.fixedAppDataDirs || findAppDataDirs();
+  }
+
+  #loadHistoryCache() {
+    if (!this.historyCachePath || !existsSync(this.historyCachePath)) return;
+    try {
+      const parsed = JSON.parse(readFileSync(this.historyCachePath, 'utf8'));
+      if (
+        !parsed ||
+        typeof parsed !== 'object' ||
+        parsed.schemaVersion !== HISTORY_CACHE_SCHEMA_VERSION ||
+        parsed.tzOffsetMin !== new Date().getTimezoneOffset() ||
+        !parsed.entries ||
+        typeof parsed.entries !== 'object'
+      ) {
+        return;
+      }
+      for (const [transcriptPath, item] of Object.entries(parsed.entries)) {
+        if (
+          !transcriptPath ||
+          !item ||
+          typeof item !== 'object' ||
+          typeof item.conversationId !== 'string' ||
+          !Number.isFinite(item.mtimeMs) ||
+          !Number.isFinite(item.size) ||
+          !item.summary ||
+          typeof item.summary !== 'object' ||
+          !isValidCachedDays(item.days)
+        ) {
+          continue;
+        }
+        this.fileCache.set(transcriptPath, {
+          conversationId: item.conversationId,
+          transcriptPath,
+          mtimeMs: item.mtimeMs,
+          size: item.size,
+          dbSig: typeof item.dbSig === 'string' ? item.dbSig : '',
+          minStepMs: Number.isFinite(item.minStepMs) ? item.minStepMs : 0,
+          maxStepMs: Number.isFinite(item.maxStepMs) ? item.maxStepMs : 0,
+          summary: {
+            titlePreview: typeof item.summary.titlePreview === 'string' ? item.summary.titlePreview : '',
+            contextUsed: Number.isFinite(item.summary.contextUsed) ? item.summary.contextUsed : 0,
+            lastTokPerSec:
+              item.summary.lastTokPerSec === null || Number.isFinite(item.summary.lastTokPerSec)
+                ? item.summary.lastTokPerSec
+                : null,
+            activeModel: item.summary.activeModel || null,
+            activityState: typeof item.summary.activityState === 'string' ? item.summary.activityState : 'idle',
+            tailSteps: [],
+          },
+          days: item.days,
+          rollingRecords: null,
+        });
+      }
+      if (this.fileCache.size > 0) {
+        this.dataRevision += 1;
+      }
+    } catch {
+      // Ignore corrupt or incompatible history cache; it will be rebuilt automatically.
+    }
+  }
+
+  flushHistoryCache(nowMs = Date.now()) {
+    if (!this.historyCachePath || !this.historyCacheDirty) return false;
+    const entries = {};
+    for (const [transcriptPath, item] of this.fileCache.entries()) {
+      entries[transcriptPath] = {
+        conversationId: item.conversationId,
+        mtimeMs: item.mtimeMs,
+        size: item.size,
+        dbSig: item.dbSig,
+        minStepMs: item.minStepMs,
+        maxStepMs: item.maxStepMs,
+        summary: {
+          titlePreview: item.summary.titlePreview,
+          contextUsed: item.summary.contextUsed,
+          lastTokPerSec: item.summary.lastTokPerSec,
+          activeModel: item.summary.activeModel,
+          activityState: item.summary.activityState,
+        },
+        days: item.days,
+      };
+    }
+    const payload = JSON.stringify({
+      schemaVersion: HISTORY_CACHE_SCHEMA_VERSION,
+      tzOffsetMin: new Date().getTimezoneOffset(),
+      entries,
+    });
+    const tmpPath = `${this.historyCachePath}.${process.pid}.${Date.now()}.tmp`;
+    try {
+      mkdirSync(dirname(this.historyCachePath), { recursive: true });
+      writeFileSync(tmpPath, payload, 'utf8');
+      renameSync(tmpPath, this.historyCachePath);
+      this.historyCacheDirty = false;
+      this.lastCacheFlushMs = nowMs;
+      return true;
+    } catch {
+      try {
+        unlinkSync(tmpPath);
+      } catch {
+        // Ignore cleanup failure
+      }
+      return false;
+    }
+  }
+
+  #parseConversationFile({ conversationId, transcriptPath, dbPath, stat, dbSig, nowMs, keepDetailed }) {
+    let raw = '';
+    try {
+      raw = readFileSync(transcriptPath, 'utf8');
+    } catch {
+      return null;
+    }
+    const genMeta = dbPath ? this.genCache.readConversation(dbPath, { keepInCache: keepDetailed }) : null;
+    const finishMap = this.getStepFinishTimes ? this.getStepFinishTimes(conversationId) : null;
+    const analysis = analyzeConversation(raw, {
+      conversationId,
+      fileMtimeMs: stat.mtimeMs,
+      stepFinishTimes: finishMap,
+      genMetaByStep: genMeta ? genMeta.byStep : null,
+      latestGenModel: genMeta ? genMeta.latestModel : null,
+      detectedContextLimit: genMeta ? genMeta.detectedContextLimit : 0,
+      nowMs,
+    });
+
+    const { days, minStepMs, maxStepMs } = buildDaySummariesFromRecords(analysis.plannerRecords);
+    const actState = analysis.activity.state || 'idle';
+    const keepTail = isTransientActivityState(actState);
+    const shouldKeepRolling =
+      keepDetailed ||
+      (maxStepMs > 0 && (maxStepMs >= nowMs - FIVE_HOURS_MS - 3600_000 || maxStepMs > nowMs + 60_000));
+
+    return {
+      conversationId,
+      transcriptPath,
+      mtimeMs: stat.mtimeMs,
+      size: stat.size,
+      dbSig,
+      minStepMs,
+      maxStepMs,
+      summary: {
+        titlePreview: analysis.titlePreview || '',
+        contextUsed: analysis.contextUsed || 0,
+        lastTokPerSec: analysis.lastTokPerSec,
+        activeModel: analysis.activeModel || null,
+        activityState: actState,
+        tailSteps: keepTail ? analysis.tailSteps || [] : [],
+      },
+      days,
+      rollingRecords: shouldKeepRolling ? analysis.plannerRecords.map(compactRollingRecord) : null,
+    };
+  }
+
+  #hydrateRollingRecords(cached, dbPath, nowMs) {
+    if (cached.rollingRecords !== null) return cached.rollingRecords;
+    let raw = '';
+    try {
+      raw = readFileSync(cached.transcriptPath, 'utf8');
+    } catch {
+      cached.rollingRecords = [];
+      return cached.rollingRecords;
+    }
+    const genMeta = dbPath ? this.genCache.readConversation(dbPath, { keepInCache: true }) : null;
+    const finishMap = this.getStepFinishTimes ? this.getStepFinishTimes(cached.conversationId) : null;
+    const analysis = analyzeConversation(raw, {
+      conversationId: cached.conversationId,
+      fileMtimeMs: cached.mtimeMs,
+      stepFinishTimes: finishMap,
+      genMetaByStep: genMeta ? genMeta.byStep : null,
+      latestGenModel: genMeta ? genMeta.latestModel : null,
+      detectedContextLimit: genMeta ? genMeta.detectedContextLimit : 0,
+      nowMs,
+    });
+    cached.rollingRecords = analysis.plannerRecords.map(compactRollingRecord);
+    if (
+      isTransientActivityState(cached.summary.activityState) &&
+      (!cached.summary.tailSteps || !cached.summary.tailSteps.length)
+    ) {
+      const nextState = analysis.activity.state || 'idle';
+      cached.summary.activityState = nextState;
+      cached.summary.tailSteps = isTransientActivityState(nextState) ? analysis.tailSteps || [] : [];
+    }
+    return cached.rollingRecords;
   }
 
   #discoverConversations(nowMs) {
@@ -1225,36 +1645,18 @@ export class AggregateScanner {
     const activeDbPaths = new Set();
 
     const fiveHourStart = nowMs - FIVE_HOURS_MS;
-    const todayStart = getLocalMidnightMs(nowMs);
+    const upperBoundMs = nowMs + 60_000;
+    const todayKey = getLocalDateKey(nowMs);
+    const weekStartMs = getLocalWeekStartMs(nowMs);
+    const weekStartDate = getLocalDateKey(weekStartMs);
 
-    const rolling5h = {
-      conversations: 0,
-      plannerSteps: 0,
-      inputTokens: 0,
-      cacheReadTokens: 0,
-      cacheCreationTokens: 0,
-      outputTokens: 0,
-      thinkingTokens: 0,
-      totalTokens: 0,
-      oldestStepMs: 0,
-      resetInMs: 0,
-      byModel: [],
-    };
-    const today = {
-      conversations: 0,
-      plannerSteps: 0,
-      inputTokens: 0,
-      cacheReadTokens: 0,
-      cacheCreationTokens: 0,
-      outputTokens: 0,
-      thinkingTokens: 0,
-      totalTokens: 0,
-      byModel: [],
-    };
-
+    const rolling5h = createAggregateBucket({ oldestStepMs: 0, resetInMs: 0 });
     const map5h = new Map();
-    const mapToday = new Map();
     const convSummaries = [];
+    const activeCachedEntries = [];
+
+    let parsedCount = 0;
+    let hasFutureSteps = false;
 
     for (const entry of entries) {
       const { conversationId, transcriptPath } = entry;
@@ -1275,110 +1677,273 @@ export class AggregateScanner {
 
       const dbSig = dbPath ? this.genCache.getDbSignature(dbPath) : '';
       let cached = this.fileCache.get(transcriptPath);
+      const isRecentMtime = stat.mtimeMs >= fiveHourStart - 3600_000;
+      const isTransient = Boolean(cached) && isTransientActivityState(cached.summary.activityState);
+      const needsRefreshForActiveState =
+        isTransient &&
+        (!cached.summary.tailSteps || cached.summary.tailSteps.length === 0) &&
+        nowMs - cached.mtimeMs < TOOL_TIMEOUT_MS;
+
       if (
         !cached ||
         cached.mtimeMs !== stat.mtimeMs ||
         cached.size !== stat.size ||
-        cached.dbSig !== dbSig
+        cached.dbSig !== dbSig ||
+        needsRefreshForActiveState
       ) {
-        let raw = '';
-        try {
-          raw = readFileSync(transcriptPath, 'utf8');
-        } catch {
-          continue;
-        }
-        const genMeta = dbPath ? this.genCache.readConversation(dbPath) : null;
-        const finishMap = this.getStepFinishTimes ? this.getStepFinishTimes(conversationId) : null;
-        const analysis = analyzeConversation(raw, {
-          conversationId,
-          fileMtimeMs: stat.mtimeMs,
-          stepFinishTimes: finishMap,
-          genMetaByStep: genMeta ? genMeta.byStep : null,
-          latestGenModel: genMeta ? genMeta.latestModel : null,
-          detectedContextLimit: genMeta ? genMeta.detectedContextLimit : 0,
-          nowMs,
-        });
-        cached = {
+        const rebuilt = this.#parseConversationFile({
           conversationId,
           transcriptPath,
-          mtimeMs: stat.mtimeMs,
-          size: stat.size,
+          dbPath,
+          stat,
           dbSig,
-          analysis,
-        };
+          nowMs,
+          keepDetailed: isRecentMtime,
+        });
+        if (!rebuilt) continue;
+        cached = rebuilt;
         this.fileCache.set(transcriptPath, cached);
+        parsedCount += 1;
+        this.dataRevision += 1;
+        this.historyCacheDirty = true;
+      } else if (
+        isTransient &&
+        (!cached.summary.tailSteps || cached.summary.tailSteps.length === 0) &&
+        nowMs - cached.mtimeMs >= TOOL_TIMEOUT_MS
+      ) {
+        cached.summary.activityState = 'idle';
       }
 
-      const a = cached.analysis;
-      const liveActivity =
-        a.activity.state === 'idle'
-          ? a.activity
-          : detectActivityState(a.tailSteps || [], stat.mtimeMs, nowMs);
+      const s = cached.summary;
+      const liveState = !isTransientActivityState(s.activityState)
+        ? s.activityState
+        : s.tailSteps && s.tailSteps.length > 0
+          ? detectActivityState(s.tailSteps, stat.mtimeMs, nowMs).state
+          : 'idle';
+
       convSummaries.push({
         conversationId,
         mtimeMs: stat.mtimeMs,
-        titlePreview: a.titlePreview,
-        contextUsed: a.contextUsed,
-        lastTokPerSec: a.lastTokPerSec,
-        activeModel: a.activeModel,
-        activityState: liveActivity.state,
+        titlePreview: s.titlePreview,
+        contextUsed: s.contextUsed,
+        lastTokPerSec: s.lastTokPerSec,
+        activeModel: s.activeModel,
+        activityState: liveState,
       });
 
-      let in5h = false;
-      let inToday = false;
-      for (const rec of a.plannerRecords) {
-        if (!rec.createdMs) continue;
-        if (rec.createdMs >= fiveHourStart && rec.createdMs <= nowMs + 60_000) {
-          in5h = true;
-          rolling5h.plannerSteps += 1;
-          rolling5h.inputTokens += rec.inputTokens;
-          rolling5h.cacheReadTokens += rec.cacheReadTokens;
-          rolling5h.cacheCreationTokens += rec.cacheCreationTokens;
-          rolling5h.outputTokens += rec.outputTokens;
-          rolling5h.thinkingTokens += rec.thinkingTokens;
-          rolling5h.totalTokens +=
-            rec.inputTokens + rec.cacheReadTokens + rec.cacheCreationTokens + rec.outputTokens;
-          if (rolling5h.oldestStepMs === 0 || rec.createdMs < rolling5h.oldestStepMs) {
-            rolling5h.oldestStepMs = rec.createdMs;
+      const mayOverlap5h =
+        cached.maxStepMs > 0 && cached.maxStepMs >= fiveHourStart && cached.minStepMs <= upperBoundMs;
+      const hasFuture = cached.maxStepMs > upperBoundMs;
+      if (hasFuture) hasFutureSteps = true;
+
+      if (mayOverlap5h) {
+        const records = this.#hydrateRollingRecords(cached, dbPath, nowMs);
+        let in5h = false;
+        for (const rec of records) {
+          if (!rec.createdMs) continue;
+          if (rec.createdMs >= fiveHourStart && rec.createdMs <= upperBoundMs) {
+            in5h = true;
+            rolling5h.plannerSteps += 1;
+            rolling5h.inputTokens += rec.inputTokens;
+            rolling5h.cacheReadTokens += rec.cacheReadTokens;
+            rolling5h.cacheCreationTokens += rec.cacheCreationTokens;
+            rolling5h.outputTokens += rec.outputTokens;
+            rolling5h.thinkingTokens += rec.thinkingTokens;
+            rolling5h.totalTokens +=
+              rec.inputTokens + rec.cacheReadTokens + rec.cacheCreationTokens + rec.outputTokens;
+            if (rolling5h.oldestStepMs === 0 || rec.createdMs < rolling5h.oldestStepMs) {
+              rolling5h.oldestStepMs = rec.createdMs;
+            }
+            addRecordToModelMap(map5h, rec);
           }
-          addRecordToModelMap(map5h, rec);
         }
-        if (rec.createdMs >= todayStart && rec.createdMs <= nowMs + 60_000) {
-          inToday = true;
-          today.plannerSteps += 1;
-          today.inputTokens += rec.inputTokens;
-          today.cacheReadTokens += rec.cacheReadTokens;
-          today.cacheCreationTokens += rec.cacheCreationTokens;
-          today.outputTokens += rec.outputTokens;
-          today.thinkingTokens += rec.thinkingTokens;
-          today.totalTokens +=
-            rec.inputTokens + rec.cacheReadTokens + rec.cacheCreationTokens + rec.outputTokens;
-          addRecordToModelMap(mapToday, rec);
+        if (in5h) rolling5h.conversations += 1;
+      } else if (
+        cached.rollingRecords !== null &&
+        !hasFuture &&
+        cached.maxStepMs < fiveHourStart - 3600_000
+      ) {
+        // Release per-step records & SQLite gen_metadata cache once a session ages beyond 6h.
+        cached.rollingRecords = null;
+        if (dbPath) {
+          this.genCache.cache.delete(dbPath);
         }
       }
-      if (in5h) rolling5h.conversations += 1;
-      if (inToday) today.conversations += 1;
+
+      activeCachedEntries.push({ cached, dbPath, hasFuture });
     }
 
+    let pruned = false;
     for (const cachedPath of this.fileCache.keys()) {
       if (!activePaths.has(cachedPath)) {
         this.fileCache.delete(cachedPath);
+        pruned = true;
       }
+    }
+    if (pruned) {
+      this.dataRevision += 1;
+      this.historyCacheDirty = true;
     }
     this.genCache.pruneExcept(activeDbPaths);
 
     if (rolling5h.oldestStepMs > 0) {
       rolling5h.resetInMs = Math.max(0, rolling5h.oldestStepMs + FIVE_HOURS_MS - nowMs);
     }
-
     rolling5h.byModel = finalizeModelBreakdown(map5h, rolling5h.totalTokens, rolling5h.plannerSteps);
-    today.byModel = finalizeModelBreakdown(mapToday, today.totalTokens, today.plannerSteps);
+
+    let today;
+    let thisWeek;
+    let lastWeek;
+    let history;
+
+    const lastWeekRange = getLocalLastWeekRange(nowMs);
+
+    const canReuseLongTerm =
+      !hasFutureSteps &&
+      this.longTermMemo &&
+      this.longTermMemo.revision === this.dataRevision &&
+      this.longTermMemo.todayKey === todayKey &&
+      this.longTermMemo.weekStartDate === weekStartDate;
+
+    if (canReuseLongTerm) {
+      ({ today, thisWeek, lastWeek, history } = this.longTermMemo);
+    } else {
+      today = createAggregateBucket();
+      thisWeek = createAggregateBucket({ weekStartDate, weekStartMs });
+      lastWeek = createAggregateBucket({
+        weekStartDate: lastWeekRange.startDate,
+        weekEndDate: lastWeekRange.endDate,
+        weekStartMs: lastWeekRange.startMs,
+      });
+      history = createAggregateBucket({ firstDate: '', lastDate: '', activeDays: 0, daily: [] });
+
+      const mapToday = new Map();
+      const mapWeek = new Map();
+      const mapLastWeek = new Map();
+      const mapHistory = new Map();
+      const dailyMap = new Map();
+
+      for (const { cached, dbPath, hasFuture } of activeCachedEntries) {
+        let daysObj = cached.days;
+        if (hasFuture) {
+          const records = this.#hydrateRollingRecords(cached, dbPath, nowMs);
+          daysObj = buildDaySummariesFromRecords(records, upperBoundMs).days;
+        }
+
+        let inToday = false;
+        let inWeek = false;
+        let inLastWeek = false;
+        let inHistory = false;
+
+        for (const [dateKey, day] of Object.entries(daysObj)) {
+          if (!day || day.plannerSteps <= 0) continue;
+          if (dateKey > todayKey) continue;
+
+          inHistory = true;
+          addDaySummaryToBucket(history, mapHistory, day);
+
+          let gDay = dailyMap.get(dateKey);
+          if (!gDay) {
+            gDay = {
+              date: dateKey,
+              conversations: 0,
+              plannerSteps: 0,
+              inputTokens: 0,
+              cacheReadTokens: 0,
+              cacheCreationTokens: 0,
+              outputTokens: 0,
+              thinkingTokens: 0,
+              totalTokens: 0,
+              modelMap: new Map(),
+            };
+            dailyMap.set(dateKey, gDay);
+          }
+          gDay.conversations += 1;
+          addDaySummaryToBucket(gDay, gDay.modelMap, day);
+
+          if (dateKey >= weekStartDate) {
+            inWeek = true;
+            addDaySummaryToBucket(thisWeek, mapWeek, day);
+          }
+          if (dateKey >= lastWeekRange.startDate && dateKey <= lastWeekRange.endDate) {
+            inLastWeek = true;
+            addDaySummaryToBucket(lastWeek, mapLastWeek, day);
+          }
+          if (dateKey === todayKey) {
+            inToday = true;
+            addDaySummaryToBucket(today, mapToday, day);
+          }
+        }
+
+        if (inToday) today.conversations += 1;
+        if (inWeek) thisWeek.conversations += 1;
+        if (inLastWeek) lastWeek.conversations += 1;
+        if (inHistory) history.conversations += 1;
+      }
+
+      today.byModel = finalizeModelBreakdown(mapToday, today.totalTokens, today.plannerSteps);
+      thisWeek.byModel = finalizeModelBreakdown(mapWeek, thisWeek.totalTokens, thisWeek.plannerSteps);
+      lastWeek.byModel = finalizeModelBreakdown(mapLastWeek, lastWeek.totalTokens, lastWeek.plannerSteps);
+      history.byModel = finalizeModelBreakdown(mapHistory, history.totalTokens, history.plannerSteps);
+
+      const daily = [...dailyMap.values()]
+        .sort((a, b) => a.date.localeCompare(b.date))
+        .map((gDay) => {
+          const topModel = pickTopModelFromMap(gDay.modelMap);
+          return {
+            date: gDay.date,
+            conversations: gDay.conversations,
+            plannerSteps: gDay.plannerSteps,
+            inputTokens: gDay.inputTokens,
+            cacheReadTokens: gDay.cacheReadTokens,
+            cacheCreationTokens: gDay.cacheCreationTokens,
+            outputTokens: gDay.outputTokens,
+            thinkingTokens: gDay.thinkingTokens,
+            totalTokens: gDay.totalTokens,
+            topModelShort: topModel ? topModel.modelShort : '',
+            topModelLabel: topModel ? topModel.modelLabel : '',
+            topModelFamily: topModel ? topModel.modelFamily : 'other',
+          };
+        });
+
+      history.daily = daily;
+      history.activeDays = daily.length;
+      history.firstDate = daily.length ? daily[0].date : '';
+      history.lastDate = daily.length ? daily[daily.length - 1].date : '';
+
+      if (!hasFutureSteps) {
+        this.longTermMemo = {
+          revision: this.dataRevision,
+          todayKey,
+          weekStartDate,
+          today,
+          thisWeek,
+          lastWeek,
+          history,
+        };
+      } else {
+        this.longTermMemo = null;
+      }
+    }
+
+    if (
+      this.historyCachePath &&
+      this.historyCacheDirty &&
+      (this.lastCacheFlushMs === 0 ||
+        parsedCount >= 5 ||
+        nowMs - this.lastCacheFlushMs >= this.cacheFlushThrottleMs)
+    ) {
+      this.flushHistoryCache(nowMs);
+    }
 
     convSummaries.sort((a, b) => b.mtimeMs - a.mtimeMs);
     return {
       recentConversations: convSummaries.slice(0, 12),
       rolling5h,
       today,
+      thisWeek,
+      lastWeek,
+      history,
     };
   }
 }
@@ -1396,12 +1961,15 @@ export class VitalsTracker {
   constructor(options = {}) {
     this.fixedAppDataDirs = Array.isArray(options.appDataDirs) ? options.appDataDirs : null;
     this.timingsFilePath = typeof options.timingsFilePath === 'string' ? options.timingsFilePath : '';
+    this.historyCachePath = typeof options.historyCachePath === 'string' ? options.historyCachePath : '';
     this.stepFinishTimesByConv = new Map(); // convId -> { updatedAt, steps: Map<number, number> }
     this.lastStatByConv = new Map(); // convId -> { mtimeMs, size }
     this.genCache = new GenMetadataCache();
     this.scanner = new AggregateScanner({
       appDataDirs: this.fixedAppDataDirs,
       scanThrottleMs: options.scanThrottleMs,
+      historyCachePath: this.historyCachePath,
+      cacheFlushThrottleMs: options.cacheFlushThrottleMs,
       getStepFinishTimes: (convId) => this.getStepFinishMap(convId),
       genCache: this.genCache,
     });
@@ -1593,6 +2161,9 @@ export class VitalsTracker {
       recentConversations: aggregate.recentConversations,
       rolling5h: aggregate.rolling5h,
       today: aggregate.today,
+      thisWeek: aggregate.thisWeek,
+      lastWeek: aggregate.lastWeek,
+      history: aggregate.history,
     };
   }
 }

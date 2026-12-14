@@ -22,12 +22,41 @@
       cacheTitle: '缓存效率与思考占比',
       modelHubTitle: '分模型速度与消耗',
       scopeConv: '当前会话',
-      scope5h: '过去 5h',
-      scopeToday: '今日累计',
+      scope5h: '5h',
+      scopeToday: '今日',
+      scopeWeek: '本周',
+      scopeLastWeek: '上周',
+      scopeHistory: '历史',
       chartTitle: '单步输出速度趋势 (最近 14 步)',
       tableTitle: '最近步骤遥测明细',
-      aggTitle: '本地 5 小时窗口与今日全局汇总',
+      aggTitle: '全局 Token 汇总 (5h / 今日 / 本周 / 上周 / 历史)',
       verifiedTag: '✓ SQLite + JSONL 实测',
+      histTitle: '历史每日 Token 趋势与明细',
+      histRange7d: '近 7 天',
+      histRangeLastWeek: '上周',
+      histRange30d: '近 30 天',
+      histRangeAll: '全部',
+      histTotalLabel: '区间合计',
+      histAvgLabel: '日均',
+      histPeakLabel: '峰值',
+      histNoData: '所选时间范围内暂无每日统计记录。',
+      colDate: '日期',
+      colTopModel: '主力模型',
+      colConvs: '会话',
+      colSteps: '步数',
+      colCache: '缓存读',
+      colFresh: '新增',
+      colTotal: '总计',
+      todayTag: '今',
+      weekdays: ['周日', '周一', '周二', '周三', '周四', '周五', '周六'],
+      win5hLabel: '过去 5 小时滑动窗口',
+      todayLabel: '今日累计 (00:00 起)',
+      weekLabel: '本周累计',
+      lastWeekLabel: '上周累计',
+      weekSincePrefix: '周一',
+      weekSinceSuffix: '起',
+      historyLabel: '历史累计',
+      daysUnit: '天',
       stateIdle: '空闲',
       stateGenerating: '生成中',
       stateTool: '工具运行中',
@@ -65,8 +94,6 @@
       colOut: '输出',
       colCtx: '上下文',
       colTools: '调用工具',
-      win5hLabel: '过去 5 小时滑动窗口',
-      todayLabel: '今日累计 (00:00 起)',
       win5hReset: '最早一笔滑出倒计时',
       win5hEmpty: '过去 5 小时暂无消耗',
       convsUnit: '会话',
@@ -89,12 +116,41 @@
       cacheTitle: 'Cache & Thinking Split',
       modelHubTitle: 'Per-Model Breakdown',
       scopeConv: 'Session',
-      scope5h: '5h Window',
+      scope5h: '5h',
       scopeToday: 'Today',
+      scopeWeek: 'Week',
+      scopeLastWeek: 'Last Wk',
+      scopeHistory: 'All',
       chartTitle: 'Step Speed Blueprint (Last 14)',
       tableTitle: 'Recent Step Ledger',
-      aggTitle: 'Local 5h Rolling Window & Today',
+      aggTitle: 'Global Summary (5h / Today / Week / Last Wk / All)',
       verifiedTag: '✓ SQLite + JSONL',
+      histTitle: 'Daily Token Trend & Ledger',
+      histRange7d: '7D',
+      histRangeLastWeek: 'Last Wk',
+      histRange30d: '30D',
+      histRangeAll: 'All',
+      histTotalLabel: 'Range Total',
+      histAvgLabel: 'Daily Avg',
+      histPeakLabel: 'Peak',
+      histNoData: 'No daily telemetry records in the selected range.',
+      colDate: 'Date',
+      colTopModel: 'Top Model',
+      colConvs: 'Sess',
+      colSteps: 'Steps',
+      colCache: 'Cache',
+      colFresh: 'Fresh',
+      colTotal: 'Total',
+      todayTag: 'Today',
+      weekdays: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'],
+      win5hLabel: 'Rolling 5h Window',
+      todayLabel: 'Today (Since 00:00)',
+      weekLabel: 'This Week',
+      lastWeekLabel: 'Last Week',
+      weekSincePrefix: 'Mon',
+      weekSinceSuffix: '+',
+      historyLabel: 'All Time',
+      daysUnit: 'd',
       stateIdle: 'Idle',
       stateGenerating: 'Generating',
       stateTool: 'Running Tool',
@@ -132,8 +188,6 @@
       colOut: 'Output',
       colCtx: 'Context',
       colTools: 'Tools',
-      win5hLabel: 'Rolling 5h Window',
-      todayLabel: 'Today Total (Since 00:00)',
       win5hReset: 'Oldest drops in',
       win5hEmpty: 'No usage in last 5h',
       convsUnit: 'sessions',
@@ -173,15 +227,18 @@
   }
 
   const savedScope = safeGetPref('agy_vitals_scope', 'conv');
+  const savedHistRange = safeGetPref('agy_vitals_hist_range', '7d');
   const state = {
     lang: detectInitialLang(),
     themeOverride: safeGetPref('agy_vitals_theme', 'auto'),
-    modelScope: ['conv', '5h', 'today'].includes(savedScope) ? savedScope : 'conv',
+    modelScope: ['conv', '5h', 'today', 'week', 'lastWeek', 'history'].includes(savedScope) ? savedScope : 'conv',
+    historyRange: ['7d', 'lastWeek', '30d', 'all'].includes(savedHistRange) ? savedHistRange : '7d',
     selectedConv: '',
     contextLimit: safeGetPref('agy_vitals_limit', 'auto'),
     snapshot: null,
     lastPollClientMs: 0,
     errorMsg: '',
+    lastHistorySig: '',
   };
 
   function t(key) {
@@ -207,9 +264,94 @@
   function fmtTok(n) {
     if (n === null || n === undefined || !Number.isFinite(Number(n))) return '-';
     const val = Number(n);
+    if (val >= 1_000_000_000) return `${(val / 1_000_000_000).toFixed(2)}B`;
     if (val >= 1_000_000) return `${(val / 1_000_000).toFixed(2)}M`;
     if (val >= 1000) return `${(val / 1000).toFixed(1).replace(/\.0$/, '')}k`;
     return String(Math.round(val));
+  }
+
+  function fmtTokAxis(n) {
+    if (!n || !Number.isFinite(Number(n))) return '0';
+    const val = Number(n);
+    if (val >= 1_000_000_000) return `${(val / 1_000_000_000).toFixed(2).replace(/\.?0+$/, '')}B`;
+    if (val >= 1_000_000) return `${(val / 1_000_000).toFixed(2).replace(/\.?0+$/, '')}M`;
+    if (val >= 1000) return `${(val / 1000).toFixed(1).replace(/\.0$/, '')}k`;
+    return String(Math.round(val));
+  }
+
+  function localDateKeyFromMs(ms) {
+    const d = new Date(ms);
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  }
+
+  function parseDateKeyLocal(dateKey) {
+    const parts = String(dateKey || '').split('-').map(Number);
+    if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) return null;
+    return new Date(parts[0], parts[1] - 1, parts[2]);
+  }
+
+  function buildRecentDateKeys(anchorDateKey, count) {
+    const base = parseDateKeyLocal(anchorDateKey) || new Date();
+    const out = [];
+    for (let i = count - 1; i >= 0; i -= 1) {
+      const d = new Date(base.getFullYear(), base.getMonth(), base.getDate() - i);
+      out.push(localDateKeyFromMs(d.getTime()));
+    }
+    return out;
+  }
+
+  function buildDateRangeKeys(startDateKey, endDateKey) {
+    const start = parseDateKeyLocal(startDateKey);
+    const end = parseDateKeyLocal(endDateKey);
+    if (!start || !end || start.getTime() > end.getTime()) return [];
+    const out = [];
+    for (let i = 0; i < 31; i += 1) {
+      const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i);
+      const key = localDateKeyFromMs(d.getTime());
+      out.push(key);
+      if (key >= endDateKey) break;
+    }
+    return out;
+  }
+
+  function buildLastWeekKeysFromToday(todayKey) {
+    const base = parseDateKeyLocal(todayKey) || new Date();
+    const diffToMonday = (base.getDay() + 6) % 7;
+    const lastMon = new Date(base.getFullYear(), base.getMonth(), base.getDate() - diffToMonday - 7);
+    const out = [];
+    for (let i = 0; i < 7; i += 1) {
+      const d = new Date(lastMon.getFullYear(), lastMon.getMonth(), lastMon.getDate() + i);
+      out.push(localDateKeyFromMs(d.getTime()));
+    }
+    return out;
+  }
+
+  function shortDateLabel(dateKey) {
+    return typeof dateKey === 'string' && dateKey.length >= 10 ? dateKey.slice(5) : dateKey || '';
+  }
+
+  function weekdayLabel(dateKey) {
+    const d = parseDateKeyLocal(dateKey);
+    if (!d) return '';
+    const arr = (I18N[state.lang] && I18N[state.lang].weekdays) || I18N.en.weekdays;
+    return arr[d.getDay()] || '';
+  }
+
+  function niceTokenScaleMax(val) {
+    if (!val || val <= 0) return 1000;
+    const exp = Math.pow(10, Math.floor(Math.log10(val)));
+    const norm = val / exp;
+    let nice = 10;
+    if (norm <= 1) nice = 1;
+    else if (norm <= 1.5) nice = 1.5;
+    else if (norm <= 2) nice = 2;
+    else if (norm <= 3) nice = 3;
+    else if (norm <= 5) nice = 5;
+    else if (norm <= 8) nice = 8;
+    return Math.ceil(nice * exp);
   }
 
   function fmtDurMs(ms) {
@@ -464,7 +606,7 @@
   const modelHubTitle = el('h2', 'card-title');
   const scopeSeg = el('div', 'seg-group');
   const scopeButtons = new Map();
-  for (const sc of ['conv', '5h', 'today']) {
+  for (const sc of ['conv', '5h', 'today', 'week', 'lastWeek', 'history']) {
     const btn = el('button', 'seg-btn');
     btn.type = 'button';
     btn.dataset.scope = sc;
@@ -531,14 +673,14 @@
   tableCard.appendChild(tableHeader);
   tableCard.appendChild(tableWrap);
 
-  // 7. Rolling 5h Window & Today Global Summary
+  // 7. Global Usage Summary (5h / Today / This Week / All Time)
   const aggCard = el('section', 'card');
   const aggHeader = el('div', 'card-header');
   const aggTitle = el('h2', 'card-title');
   const aggBadge = el('span', 'badge badge-ok');
   aggHeader.appendChild(aggTitle);
   aggHeader.appendChild(aggBadge);
-  const aggGrid = el('div', 'kv-grid');
+  const aggGrid = el('div', 'kv-grid kv-grid-4');
 
   const box5h = el('div', 'kv-box');
   const box5hLabel = el('span', 'kv-label');
@@ -564,10 +706,109 @@
   boxToday.appendChild(boxTodaySub);
   boxToday.appendChild(boxTodayThinkSub);
 
+  const boxWeek = el('div', 'kv-box');
+  const boxWeekLabel = el('span', 'kv-label');
+  const boxWeekVal = el('span', 'kv-val tabular');
+  const boxWeekSub = el('span', 'kv-sub tabular');
+  const boxWeekThinkSub = el('span', 'kv-sub tabular');
+  boxWeek.appendChild(boxWeekLabel);
+  boxWeek.appendChild(boxWeekVal);
+  boxWeek.appendChild(boxWeekSub);
+  boxWeek.appendChild(boxWeekThinkSub);
+
+  const boxLastWeek = el('div', 'kv-box');
+  const boxLastWeekLabel = el('span', 'kv-label');
+  const boxLastWeekVal = el('span', 'kv-val tabular');
+  const boxLastWeekSub = el('span', 'kv-sub tabular');
+  const boxLastWeekThinkSub = el('span', 'kv-sub tabular');
+  boxLastWeek.appendChild(boxLastWeekLabel);
+  boxLastWeek.appendChild(boxLastWeekVal);
+  boxLastWeek.appendChild(boxLastWeekSub);
+  boxLastWeek.appendChild(boxLastWeekThinkSub);
+
+  const boxHistory = el('div', 'kv-box kv-box-wide');
+  const boxHistoryLabel = el('span', 'kv-label');
+  const boxHistoryVal = el('span', 'kv-val tabular');
+  const boxHistorySub = el('span', 'kv-sub tabular');
+  const boxHistoryMetaSub = el('span', 'kv-sub tabular');
+  boxHistory.appendChild(boxHistoryLabel);
+  boxHistory.appendChild(boxHistoryVal);
+  boxHistory.appendChild(boxHistorySub);
+  boxHistory.appendChild(boxHistoryMetaSub);
+
   aggGrid.appendChild(box5h);
   aggGrid.appendChild(boxToday);
+  aggGrid.appendChild(boxWeek);
+  aggGrid.appendChild(boxLastWeek);
+  aggGrid.appendChild(boxHistory);
   aggCard.appendChild(aggHeader);
   aggCard.appendChild(aggGrid);
+
+  // 8. Daily History Trend & Ledger Card
+  const historyCard = el('section', 'card');
+  const historyHeader = el('div', 'card-header');
+  const historyTitle = el('h2', 'card-title');
+  const histRangeSeg = el('div', 'seg-group');
+  const histRangeButtons = new Map();
+  for (const rg of ['7d', 'lastWeek', '30d', 'all']) {
+    const btn = el('button', 'seg-btn');
+    btn.type = 'button';
+    btn.dataset.range = rg;
+    btn.addEventListener('click', () => {
+      state.historyRange = rg;
+      safeSetPref('agy_vitals_hist_range', rg);
+      render();
+    });
+    histRangeSeg.appendChild(btn);
+    histRangeButtons.set(rg, btn);
+  }
+  historyHeader.appendChild(historyTitle);
+  historyHeader.appendChild(histRangeSeg);
+
+  const historyMetaBar = el('div', 'history-meta-bar');
+  const historyLegend = el('div', 'legend-row');
+  const historySummaryStrip = el('div', 'pill-strip');
+  historyMetaBar.appendChild(historyLegend);
+  historyMetaBar.appendChild(historySummaryStrip);
+
+  const historyBlueprint = el('div', 'blueprint-canvas');
+  const historySvg = svgEl('svg', { class: 'history-svg', viewBox: '0 0 620 168', role: 'img' });
+  historyBlueprint.appendChild(historySvg);
+
+  const historyTableWrap = el('div', 'table-wrap history-table-wrap');
+  const historyTable = el('table', 'steps-table history-table');
+  const histThead = el('thead');
+  const histHeadRow = el('tr');
+  const thHDate = el('th', 'nowrap');
+  const thHModel = el('th', 'nowrap');
+  const thHConvs = el('th', 'num');
+  const thHSteps = el('th', 'num');
+  const thHCache = el('th', 'num');
+  const thHFresh = el('th', 'num');
+  const thHOut = el('th', 'num');
+  const thHTotal = el('th', 'num');
+  histHeadRow.appendChild(thHDate);
+  histHeadRow.appendChild(thHModel);
+  histHeadRow.appendChild(thHConvs);
+  histHeadRow.appendChild(thHSteps);
+  histHeadRow.appendChild(thHCache);
+  histHeadRow.appendChild(thHFresh);
+  histHeadRow.appendChild(thHOut);
+  histHeadRow.appendChild(thHTotal);
+  histThead.appendChild(histHeadRow);
+  const histTbody = el('tbody');
+  historyTable.appendChild(histThead);
+  historyTable.appendChild(histTbody);
+  historyTableWrap.appendChild(historyTable);
+
+  const historyEmptyNote = el('div', 'muted-note');
+  historyEmptyNote.style.display = 'none';
+
+  historyCard.appendChild(historyHeader);
+  historyCard.appendChild(historyMetaBar);
+  historyCard.appendChild(historyBlueprint);
+  historyCard.appendChild(historyTableWrap);
+  historyCard.appendChild(historyEmptyNote);
 
   content.appendChild(controlBar);
   content.appendChild(emptyBanner);
@@ -576,6 +817,7 @@
   content.appendChild(chartCard);
   content.appendChild(tableCard);
   content.appendChild(aggCard);
+  content.appendChild(historyCard);
 
   root.appendChild(topbar);
   root.appendChild(content);
@@ -607,10 +849,27 @@
       btn.textContent = t(themeMap[mode]);
       btn.classList.toggle('active', state.themeOverride === mode);
     }
-    const scopeMap = { conv: 'scopeConv', '5h': 'scope5h', today: 'scopeToday' };
+    const scopeMap = {
+      conv: 'scopeConv',
+      '5h': 'scope5h',
+      today: 'scopeToday',
+      week: 'scopeWeek',
+      lastWeek: 'scopeLastWeek',
+      history: 'scopeHistory',
+    };
     for (const [sc, btn] of scopeButtons.entries()) {
       btn.textContent = t(scopeMap[sc]);
       btn.classList.toggle('active', state.modelScope === sc);
+    }
+    const histRangeMap = {
+      '7d': 'histRange7d',
+      lastWeek: 'histRangeLastWeek',
+      '30d': 'histRange30d',
+      all: 'histRangeAll',
+    };
+    for (const [rg, btn] of histRangeButtons.entries()) {
+      btn.textContent = t(histRangeMap[rg]);
+      btn.classList.toggle('active', state.historyRange === rg);
     }
 
     convLabel.textContent = t('convLabel');
@@ -627,6 +886,7 @@
     tableTitle.textContent = t('tableTitle');
     aggTitle.textContent = t('aggTitle');
     aggBadge.textContent = t('verifiedTag');
+    historyTitle.textContent = t('histTitle');
     thStep.textContent = t('colStep');
     thModel.textContent = t('colModel');
     thSpd.textContent = t('colSpeed');
@@ -634,8 +894,21 @@
     thOut.textContent = t('colOut');
     thCtx.textContent = t('colCtx');
     thTools.textContent = t('colTools');
+    thHDate.textContent = t('colDate');
+    thHModel.textContent = t('colTopModel');
+    thHConvs.textContent = t('colConvs');
+    thHSteps.textContent = t('colSteps');
+    thHCache.textContent = t('colCache');
+    thHFresh.textContent = t('colFresh');
+    thHOut.textContent = t('colOut');
+    thHTotal.textContent = t('colTotal');
     box5hLabel.textContent = t('win5hLabel');
     boxTodayLabel.textContent = t('todayLabel');
+    historyLegend.replaceChildren(
+      legendDot('', t('segCache'), 'hydrogen'),
+      legendDot('', t('segInput'), 'carbon'),
+      legendDot('warn-dot', t('segOut')),
+    );
   }
 
   function updateStatusPill() {
@@ -699,8 +972,14 @@
       byModel = Array.isArray(conv?.byModel) ? conv.byModel : [];
     } else if (state.modelScope === '5h') {
       byModel = Array.isArray(snap?.rolling5h?.byModel) ? snap.rolling5h.byModel : [];
-    } else {
+    } else if (state.modelScope === 'today') {
       byModel = Array.isArray(snap?.today?.byModel) ? snap.today.byModel : [];
+    } else if (state.modelScope === 'week') {
+      byModel = Array.isArray(snap?.thisWeek?.byModel) ? snap.thisWeek.byModel : [];
+    } else if (state.modelScope === 'lastWeek') {
+      byModel = Array.isArray(snap?.lastWeek?.byModel) ? snap.lastWeek.byModel : [];
+    } else {
+      byModel = Array.isArray(snap?.history?.byModel) ? snap.history.byModel : [];
     }
 
     if (byModel.length === 0) {
@@ -983,6 +1262,332 @@
     tbody.replaceChildren(frag);
   }
 
+  function renderHistorySection(snap) {
+    const hist = snap?.history;
+    const daily = Array.isArray(hist?.daily) ? hist.daily : [];
+    const todayKey = localDateKeyFromMs(snap?.serverTimeMs || Date.now());
+    const dailyFp = daily
+      .map(
+        (d) =>
+          `${d.date}:${d.totalTokens || 0}:${d.cacheReadTokens || 0}:${d.inputTokens || 0}:${d.cacheCreationTokens || 0}:${d.outputTokens || 0}:${d.thinkingTokens || 0}:${d.conversations || 0}:${d.plannerSteps || 0}:${d.topModelLabel || ''}`,
+      )
+      .join(';');
+    const lwStart = snap?.lastWeek?.weekStartDate || '';
+    const lwEnd = snap?.lastWeek?.weekEndDate || '';
+    const sig = `${state.lang}|${state.historyRange}|${todayKey}|${lwStart}:${lwEnd}|${dailyFp}`;
+    if (state.lastHistorySig === sig) {
+      return;
+    }
+    state.lastHistorySig = sig;
+
+    const byDate = new Map();
+    for (const d of daily) {
+      if (d && d.date) byDate.set(d.date, d);
+    }
+
+    let series = [];
+    if (state.historyRange === '7d' || state.historyRange === '30d' || state.historyRange === 'lastWeek') {
+      let keys;
+      if (state.historyRange === 'lastWeek') {
+        keys =
+          lwStart && lwEnd
+            ? buildDateRangeKeys(lwStart, lwEnd)
+            : buildLastWeekKeysFromToday(todayKey);
+      } else {
+        const count = state.historyRange === '7d' ? 7 : 30;
+        keys = buildRecentDateKeys(todayKey, count);
+      }
+      series = keys.map(
+        (date) =>
+          byDate.get(date) || {
+            date,
+            conversations: 0,
+            plannerSteps: 0,
+            inputTokens: 0,
+            cacheReadTokens: 0,
+            cacheCreationTokens: 0,
+            outputTokens: 0,
+            thinkingTokens: 0,
+            totalTokens: 0,
+            topModelShort: '',
+            topModelLabel: '',
+            topModelFamily: 'other',
+          },
+      );
+    } else {
+      series = daily;
+    }
+
+    const activeDays = series.filter((d) => d.plannerSteps > 0);
+    let rangeTotal = 0;
+    let peakDay = null;
+    for (const d of activeDays) {
+      rangeTotal += d.totalTokens || 0;
+      if (!peakDay || (d.totalTokens || 0) > (peakDay.totalTokens || 0)) {
+        peakDay = d;
+      }
+    }
+    const avgVal = activeDays.length > 0 ? fmtTok(rangeTotal / activeDays.length) : '-';
+    const peakVal = peakDay ? `${fmtTok(peakDay.totalTokens)} (${shortDateLabel(peakDay.date)})` : '-';
+    historySummaryStrip.replaceChildren(
+      metricChip(t('histTotalLabel'), fmtTok(rangeTotal)),
+      metricChip(t('histAvgLabel'), avgVal),
+      metricChip(t('histPeakLabel'), peakVal),
+    );
+
+    // Render Daily Stacked Bar Chart (SVG)
+    const nodes = [];
+    const H = 168;
+    const padL = 56;
+    const padR = 14;
+    const padT = 22;
+    const padB = 28;
+    // Dynamically widen SVG canvas for very long "All" histories so bars never overlap or invade Y-axis
+    const W = Math.max(620, padL + padR + series.length * 10);
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+    historySvg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+    historySvg.style.minWidth = `${W > 620 ? W : 340}px`;
+
+    const maxTot = Math.max(0, ...series.map((d) => d.totalTokens || 0));
+    const niceMax = niceTokenScaleMax(maxTot);
+
+    for (const ratio of [0, 0.5, 1]) {
+      const y = padT + plotH * (1 - ratio);
+      nodes.push(
+        svgEl('line', {
+          x1: padL,
+          y1: y,
+          x2: W - padR,
+          y2: y,
+          stroke: 'var(--pl-border-strong)',
+          'stroke-width': 1,
+          'stroke-dasharray': ratio === 0 ? 'none' : '3 3',
+        }),
+      );
+      nodes.push(
+        svgEl(
+          'text',
+          {
+            x: padL - 6,
+            y: y + 4,
+            'text-anchor': 'end',
+            fill: 'var(--pl-fg-subtle)',
+            'font-size': 11,
+            class: 'tabular',
+          },
+          ratio === 0 ? '0' : fmtTokAxis(niceMax * ratio),
+        ),
+      );
+    }
+
+    if (series.length === 0 || activeDays.length === 0) {
+      nodes.push(
+        svgEl(
+          'text',
+          {
+            x: padL + plotW / 2,
+            y: padT + plotH / 2 + 4,
+            'text-anchor': 'middle',
+            fill: 'var(--pl-fg-muted)',
+            'font-size': 12,
+          },
+          t('histNoData'),
+        ),
+      );
+      historySvg.replaceChildren(...nodes);
+      historyTableWrap.style.display = 'none';
+      historyEmptyNote.style.display = 'block';
+      historyEmptyNote.textContent = t('histNoData');
+      histTbody.replaceChildren();
+      return;
+    }
+
+    const slotW = plotW / series.length;
+    const barW = Math.min(34, Math.max(2, Math.min(slotW * 0.72, slotW - 1.5)));
+    const labelStep = series.length <= 10 ? 1 : Math.max(1, Math.ceil(series.length / Math.max(8, Math.floor(plotW / 68))));
+
+    series.forEach((d, idx) => {
+      const cx = padL + slotW * idx + slotW / 2;
+      const x = cx - barW / 2;
+      const tot = d.totalTokens || 0;
+      const isToday = d.date === todayKey;
+
+      if (tot > 0) {
+        const totalH = Math.max(4, (tot / niceMax) * plotH);
+        const cacheTok = d.cacheReadTokens || 0;
+        const freshTok = (d.inputTokens || 0) + (d.cacheCreationTokens || 0);
+        const outTok = d.outputTokens || 0;
+        const denom = Math.max(1, cacheTok + freshTok + outTok);
+
+        const cacheH = (cacheTok / denom) * totalH;
+        const freshH = (freshTok / denom) * totalH;
+        const outH = Math.max(0, totalH - cacheH - freshH);
+
+        let curY = padT + plotH;
+        if (cacheH > 0.3) {
+          curY -= cacheH;
+          nodes.push(
+            svgEl('rect', {
+              x: x.toFixed(1),
+              y: curY.toFixed(1),
+              width: barW.toFixed(1),
+              height: cacheH.toFixed(1),
+              rx: 1.5,
+              fill: 'var(--m-hydrogen)',
+            }),
+          );
+        }
+        if (freshH > 0.3) {
+          curY -= freshH;
+          nodes.push(
+            svgEl('rect', {
+              x: x.toFixed(1),
+              y: curY.toFixed(1),
+              width: barW.toFixed(1),
+              height: freshH.toFixed(1),
+              rx: 1.5,
+              fill: 'var(--m-carbon)',
+            }),
+          );
+        }
+        if (outH > 0.3) {
+          curY -= outH;
+          nodes.push(
+            svgEl('rect', {
+              x: x.toFixed(1),
+              y: curY.toFixed(1),
+              width: barW.toFixed(1),
+              height: outH.toFixed(1),
+              rx: 1.5,
+              fill: 'var(--pl-warn)',
+            }),
+          );
+        }
+
+        const topY = padT + plotH - totalH;
+        const showTopLabel =
+          series.length <= 10 || (peakDay && d.date === peakDay.date) || (isToday && series.length <= 16);
+        if (showTopLabel) {
+          nodes.push(
+            svgEl(
+              'text',
+              {
+                x: cx.toFixed(1),
+                y: Math.max(13, topY - 5).toFixed(1),
+                'text-anchor': 'middle',
+                fill: isToday ? 'var(--pl-accent)' : 'var(--pl-fg-muted)',
+                'font-size': 11,
+                'font-weight': isToday ? 700 : 500,
+                class: 'tabular',
+              },
+              fmtTok(tot),
+            ),
+          );
+        }
+      } else {
+        nodes.push(
+          svgEl('rect', {
+            x: x.toFixed(1),
+            y: (padT + plotH - 2).toFixed(1),
+            width: barW.toFixed(1),
+            height: 2,
+            rx: 1,
+            fill: 'var(--pl-border)',
+          }),
+        );
+      }
+
+      // Full-slot transparent hover hitbox for crisp native tooltip
+      const hitRect = svgEl('rect', {
+        x: (padL + slotW * idx).toFixed(1),
+        y: padT,
+        width: slotW.toFixed(1),
+        height: plotH,
+        fill: 'transparent',
+      });
+      const wd = weekdayLabel(d.date);
+      const dayTag = isToday ? ` (${t('todayTag')})` : '';
+      const freshAll = (d.inputTokens || 0) + (d.cacheCreationTokens || 0);
+      const thinkPart = d.thinkingTokens > 0 ? ` (${t('thinkLabel')} ${fmtTok(d.thinkingTokens)})` : '';
+      const modelPart = d.topModelLabel ? ` | ${t('colTopModel')}: ${d.topModelLabel}` : '';
+      hitRect.appendChild(
+        svgEl(
+          'title',
+          {},
+          `${d.date} ${wd}${dayTag} | ${t('colTotal')} ${fmtTok(tot)} | ${t('segCache')} ${fmtTok(d.cacheReadTokens)} · ${t('segInput')} ${fmtTok(freshAll)} · ${t('segOut')} ${fmtTok(d.outputTokens)}${thinkPart} | ${d.conversations} ${t('convsUnit')} · ${d.plannerSteps} ${t('stepsUnit')}${modelPart}`,
+        ),
+      );
+      nodes.push(hitRect);
+
+      const isLast = idx === series.length - 1;
+      const showXLabel = isLast || (idx % labelStep === 0 && series.length - 1 - idx >= Math.ceil(labelStep / 2));
+      if (showXLabel) {
+        nodes.push(
+          svgEl(
+            'text',
+            {
+              x: cx.toFixed(1),
+              y: H - 7,
+              'text-anchor': 'middle',
+              fill: isToday ? 'var(--pl-accent)' : 'var(--pl-fg-subtle)',
+              'font-size': 11,
+              'font-weight': isToday ? 700 : 400,
+              class: 'tabular',
+            },
+            shortDateLabel(d.date),
+          ),
+        );
+      }
+    });
+
+    historySvg.replaceChildren(...nodes);
+
+    // Render Daily Ledger Table (newest day first)
+    historyTableWrap.style.display = 'block';
+    historyEmptyNote.style.display = 'none';
+    const rowsFrag = document.createDocumentFragment();
+    const reversed = [...activeDays].reverse();
+    for (const d of reversed) {
+      const tr = el('tr', d.date === todayKey ? 'row-today' : '');
+      const dateTd = el('td', 'nowrap tabular');
+      const wd = weekdayLabel(d.date);
+      dateTd.appendChild(el('span', '', `${shortDateLabel(d.date)} ${wd}`));
+      if (d.date === todayKey) {
+        dateTd.appendChild(el('span', 'badge badge-ok today-pill', t('todayTag')));
+      }
+      dateTd.title = d.date;
+      tr.appendChild(dateTd);
+
+      const modelTd = el('td', 'nowrap');
+      if (d.topModelShort || d.topModelLabel) {
+        const pill = el('span', 'badge', d.topModelShort || d.topModelLabel);
+        pill.dataset.family = d.topModelFamily || 'other';
+        pill.title = d.topModelLabel || d.topModelShort;
+        modelTd.appendChild(pill);
+      } else {
+        modelTd.textContent = '-';
+      }
+      tr.appendChild(modelTd);
+
+      tr.appendChild(el('td', 'num tabular', String(d.conversations)));
+      tr.appendChild(el('td', 'num tabular', String(d.plannerSteps)));
+      tr.appendChild(el('td', 'num tabular', fmtTok(d.cacheReadTokens)));
+      tr.appendChild(el('td', 'num tabular', fmtTok((d.inputTokens || 0) + (d.cacheCreationTokens || 0))));
+
+      const outTd = el('td', 'num tabular');
+      outTd.appendChild(el('span', '', fmtTok(d.outputTokens)));
+      if (d.thinkingTokens > 0) {
+        outTd.appendChild(el('span', 'cell-sub', `(${fmtTok(d.thinkingTokens)})`));
+      }
+      tr.appendChild(outTd);
+
+      tr.appendChild(el('td', 'num tabular total-cell', fmtTok(d.totalTokens)));
+      rowsFrag.appendChild(tr);
+    }
+    histTbody.replaceChildren(rowsFrag);
+  }
+
   function render() {
     renderStaticLabels();
     const snap = state.snapshot;
@@ -1123,7 +1728,7 @@
           : 0;
       win5hFill.style.width = `${elapsed5hRatio.toFixed(1)}%`;
       const think5h = r5.thinkingTokens > 0 ? ` · ${t('thinkLabel')} ${fmtTok(r5.thinkingTokens)}` : '';
-      box5hSub.textContent = `In ${fmtTok(r5.inputTokens)} / Cache ${fmtTok(r5.cacheReadTokens)} / Out ${fmtTok(r5.outputTokens)}${think5h}`;
+      box5hSub.textContent = `In ${fmtTok((r5.inputTokens || 0) + (r5.cacheCreationTokens || 0))} / Cache ${fmtTok(r5.cacheReadTokens)} / Out ${fmtTok(r5.outputTokens)}${think5h}`;
       box5hResetSub.textContent =
         r5.oldestStepMs > 0
           ? `${t('win5hReset')}: ${fmtDurMs(r5.resetInMs)} (${r5.plannerSteps} ${t('stepsUnit')})`
@@ -1131,8 +1736,75 @@
 
       boxTodayVal.textContent = `${fmtTok(td.totalTokens)} tok (${td.conversations} ${t('convsUnit')})`;
       const thinkTd = td.thinkingTokens > 0 ? ` · ${t('thinkLabel')} ${fmtTok(td.thinkingTokens)}` : '';
-      boxTodaySub.textContent = `In ${fmtTok(td.inputTokens)} / Cache ${fmtTok(td.cacheReadTokens)} / Out ${fmtTok(td.outputTokens)}`;
+      boxTodaySub.textContent = `In ${fmtTok((td.inputTokens || 0) + (td.cacheCreationTokens || 0))} / Cache ${fmtTok(td.cacheReadTokens)} / Out ${fmtTok(td.outputTokens)}`;
       boxTodayThinkSub.textContent = `${td.plannerSteps} ${t('stepsUnit')}${thinkTd}`;
+
+      const wk = snap.thisWeek || {
+        conversations: 0,
+        plannerSteps: 0,
+        inputTokens: 0,
+        cacheReadTokens: 0,
+        cacheCreationTokens: 0,
+        outputTokens: 0,
+        thinkingTokens: 0,
+        totalTokens: 0,
+        weekStartDate: '',
+      };
+      const wkDateTag = wk.weekStartDate
+        ? ` (${t('weekSincePrefix')} ${shortDateLabel(wk.weekStartDate)} ${t('weekSinceSuffix')})`.replace(' +)', '+)')
+        : '';
+      boxWeekLabel.textContent = `${t('weekLabel')}${wkDateTag}`;
+      boxWeekVal.textContent = `${fmtTok(wk.totalTokens)} tok (${wk.conversations} ${t('convsUnit')})`;
+      const thinkWk = wk.thinkingTokens > 0 ? ` · ${t('thinkLabel')} ${fmtTok(wk.thinkingTokens)}` : '';
+      boxWeekSub.textContent = `In ${fmtTok((wk.inputTokens || 0) + (wk.cacheCreationTokens || 0))} / Cache ${fmtTok(wk.cacheReadTokens)} / Out ${fmtTok(wk.outputTokens)}`;
+      boxWeekThinkSub.textContent = `${wk.plannerSteps} ${t('stepsUnit')}${thinkWk}`;
+
+      const lw = snap.lastWeek || {
+        conversations: 0,
+        plannerSteps: 0,
+        inputTokens: 0,
+        cacheReadTokens: 0,
+        cacheCreationTokens: 0,
+        outputTokens: 0,
+        thinkingTokens: 0,
+        totalTokens: 0,
+        weekStartDate: '',
+        weekEndDate: '',
+      };
+      const lwSpanTag =
+        lw.weekStartDate && lw.weekEndDate
+          ? ` (${shortDateLabel(lw.weekStartDate)} ~ ${shortDateLabel(lw.weekEndDate)})`
+          : '';
+      boxLastWeekLabel.textContent = `${t('lastWeekLabel')}${lwSpanTag}`;
+      boxLastWeekVal.textContent = `${fmtTok(lw.totalTokens)} tok (${lw.conversations} ${t('convsUnit')})`;
+      const thinkLw = lw.thinkingTokens > 0 ? ` · ${t('thinkLabel')} ${fmtTok(lw.thinkingTokens)}` : '';
+      boxLastWeekSub.textContent = `In ${fmtTok((lw.inputTokens || 0) + (lw.cacheCreationTokens || 0))} / Cache ${fmtTok(lw.cacheReadTokens)} / Out ${fmtTok(lw.outputTokens)}`;
+      boxLastWeekThinkSub.textContent = `${lw.plannerSteps} ${t('stepsUnit')}${thinkLw}`;
+
+      const hi = snap.history || {
+        conversations: 0,
+        plannerSteps: 0,
+        inputTokens: 0,
+        cacheReadTokens: 0,
+        cacheCreationTokens: 0,
+        outputTokens: 0,
+        thinkingTokens: 0,
+        totalTokens: 0,
+        firstDate: '',
+        lastDate: '',
+        activeDays: 0,
+      };
+      const hiSpanTag =
+        hi.firstDate && hi.lastDate
+          ? ` (${shortDateLabel(hi.firstDate)} ~ ${shortDateLabel(hi.lastDate)} · ${hi.activeDays}${t('daysUnit')})`
+          : '';
+      boxHistoryLabel.textContent = `${t('historyLabel')}${hiSpanTag}`;
+      boxHistoryVal.textContent = `${fmtTok(hi.totalTokens)} tok (${hi.conversations} ${t('convsUnit')})`;
+      const thinkHi = hi.thinkingTokens > 0 ? ` · ${t('thinkLabel')} ${fmtTok(hi.thinkingTokens)}` : '';
+      boxHistorySub.textContent = `In ${fmtTok((hi.inputTokens || 0) + (hi.cacheCreationTokens || 0))} / Cache ${fmtTok(hi.cacheReadTokens)} / Out ${fmtTok(hi.outputTokens)}`;
+      boxHistoryMetaSub.textContent = `${hi.plannerSteps} ${t('stepsUnit')}${thinkHi}`;
+
+      renderHistorySection(snap);
     }
   }
 
